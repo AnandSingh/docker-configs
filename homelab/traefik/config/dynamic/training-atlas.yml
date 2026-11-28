@@ -1,0 +1,17 @@
+http:
+  routers:
+    training-atlas:
+      rule: "Host(`training-atlas.plexlab.site`)"
+      entryPoints:
+        - websecure
+      service: training-atlas
+
+  services:
+    training-atlas:
+      loadBalancer:
+        servers:
+          - url: "http://192.168.10.181:8086"
+        healthCheck:
+          path: "/"
+          interval: "30s"
+          timeout: "3s"
