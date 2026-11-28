@@ -1,0 +1,109 @@
+name: Deploy Training Atlas Traefik Route
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy-route:
+    name: Deploy route only
+    runs-on: self-hosted
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Publish and verify dynamic route
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SOURCE="$GITHUB_WORKSPACE/homelab/traefik/config/dynamic/training-atlas.yml"
+          DEST_DIR="/home/dev/docker/docker-configs/homelab/traefik/config/dynamic"
+          DEST="$DEST_DIR/training-atlas.yml"
+          BACKUP="$DEST_DIR/.training-atlas.yml.rollback.${GITHUB_RUN_ID}"
+          STAGE=""
+          HAD_EXISTING=false
+          INSTALLED=false
+
+          rollback() {
+            set +e
+            if [ "$INSTALLED" = true ]; then
+              if [ "$HAD_EXISTING" = true ] && [ -f "$BACKUP" ]; then
+                if ! mv -f "$BACKUP" "$DEST"; then
+                  echo "Rollback failed; preserving $BACKUP for manual recovery" >&2
+                  return 1
+                fi
+                echo "Rolled back to the previous Training Atlas route"
+              else
+                if ! rm -f "$DEST"; then
+                  echo "Rollback failed while removing the new route" >&2
+                  return 1
+                fi
+                echo "Removed the failed new Training Atlas route"
+              fi
+            fi
+          }
+
+          cleanup() {
+            rc=$?
+            rollback_ok=true
+            if [ "$rc" -ne 0 ] && ! rollback; then
+              rollback_ok=false
+            fi
+            if [ -n "$STAGE" ]; then
+              rm -f "$STAGE"
+            fi
+            if [ "$rollback_ok" = true ]; then
+              rm -f "$BACKUP"
+            fi
+            exit "$rc"
+          }
+          trap cleanup EXIT
+
+          test -s "$SOURCE"
+          grep -Fq 'training-atlas.plexlab.site' "$SOURCE"
+          grep -Fq 'http://192.168.10.181:8086' "$SOURCE"
+
+          mkdir -p "$DEST_DIR"
+          STAGE="$(mktemp "$DEST_DIR/.training-atlas.yml.tmp.XXXXXX")"
+
+          if [ -e "$DEST" ]; then
+            cp -p "$DEST" "$BACKUP"
+            HAD_EXISTING=true
+          fi
+
+          install -m 0644 "$SOURCE" "$STAGE"
+          mv -f "$STAGE" "$DEST"
+          STAGE=""
+          INSTALLED=true
+
+          SOURCE_SHA="$(sha256sum "$SOURCE" | cut -d' ' -f1)"
+          DEST_SHA="$(sha256sum "$DEST" | cut -d' ' -f1)"
+          test "$SOURCE_SHA" = "$DEST_SHA"
+
+          curl --fail --silent --show-error \
+            --connect-timeout 5 --max-time 10 \
+            --output /dev/null \
+            http://192.168.10.181:8086/
+
+          ROUTE_OK=false
+          for attempt in $(seq 1 12); do
+            if curl --fail --silent --show-error \
+              --connect-timeout 5 --max-time 10 \
+              --output /dev/null \
+              https://training-atlas.plexlab.site/; then
+              ROUTE_OK=true
+              break
+            fi
+            echo "Waiting for Traefik file-provider reload ($attempt/12)"
+            sleep 5
+          done
+          test "$ROUTE_OK" = true
+
+          rm -f "$BACKUP"
+          INSTALLED=false
+          echo "Training Atlas route deployed and verified over HTTPS"
