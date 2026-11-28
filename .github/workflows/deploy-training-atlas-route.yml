@@ -85,11 +85,6 @@ jobs:
           DEST_SHA="$(sha256sum "$DEST" | cut -d' ' -f1)"
           test "$SOURCE_SHA" = "$DEST_SHA"
 
-          curl --fail --silent --show-error \
-            --connect-timeout 5 --max-time 10 \
-            --output /dev/null \
-            http://192.168.10.181:8086/
-
           ROUTE_OK=false
           for attempt in $(seq 1 12); do
             if curl --fail --silent --show-error \
